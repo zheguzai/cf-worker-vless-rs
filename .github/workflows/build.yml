@@ -1,0 +1,60 @@
+# 放在自己 Fork 的仓库中，路径为 .github/workflows/build.yml
+# 从 Actions 页面手动运行。只编译和打包，不部署，不需要 Cloudflare 密钥。
+name: Build Worker
+
+'on':
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout selected branch
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare Rust and WebAssembly
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+          rustup toolchain install nightly --profile minimal --component rust-src --target wasm32-unknown-unknown
+          rustc +stable --version
+          rustc +nightly --version
+
+      - name: Install worker-build
+        run: cargo +stable install worker-build --version 0.9.0 --locked
+
+      - name: Compile Rust Worker
+        run: |
+          set -euo pipefail
+          test -f Cargo.toml && test -f src/lib.rs || { echo "请在项目根目录所在的分支上运行"; exit 1; }
+          worker-build --release --panic-unwind
+
+      - name: Verify and package build directory
+        run: |
+          set -euo pipefail
+          test -s build/index.js || { echo "缺少 build/index.js"; exit 1; }
+          find build -type f -name '*.wasm' -size +0c -print -quit | grep -q . || { echo "缺少 Wasm 模块"; exit 1; }
+          mkdir -p artifact
+          cp -R build artifact/
+          cd artifact
+          find build -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+
+      - name: Upload compiled files
+        uses: actions/upload-artifact@v7
+        with:
+          name: cf-worker-vless-rs-build
+          path: artifact/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
